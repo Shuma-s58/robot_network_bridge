@@ -23,7 +23,9 @@ class Tests(unittest.TestCase):
         self.gate.status(self.ready, self.now)
         self.pred = dict(valid=True, frame_id='home', unit='m', source_id='landing',
                          track_id='track', prediction_id='p', observation_stamp_ns=self.now,
-                         landing_stamp_ns=self.now + 1800000000, x_m=.05, y_m=.03)
+                         landing_stamp_ns=self.now + 1800000000, x_m=.05, y_m=-.03,
+                         return_id='a', direction='inbound', vy_mps=-.4,
+                         inbound_frames=5, samples=5)
 
     def serve(self, server):
         self.addCleanup(server.server_close)
@@ -60,6 +62,9 @@ class Tests(unittest.TestCase):
     def test_landing_http(self):
         server = LandingServer(('127.0.0.1', 0))
         url = self.serve(server) + '/landing'
+        server.update(self.gate)
+        with urlopen(url.replace('/landing','/ready'), timeout=2) as res:
+            self.assertTrue(json.load(res)['ready'])
         with urlopen(Request(url, data=json.dumps(self.pred).encode()), timeout=2) as res:
             self.assertEqual(res.status, 202)
         self.assertEqual(server.take(), self.pred)
@@ -69,21 +74,33 @@ class Tests(unittest.TestCase):
 
     def next(self, **change):
         stamp = self.now + 50_000_000
-        data = dict(self.pred, prediction_id='next', observation_stamp_ns=stamp)
+        data = dict(self.pred, prediction_id='next', observation_stamp_ns=stamp, inbound_frames=6)
         data.update(change)
         return self.gate.consider(data, stamp)
 
     def test_one_goal(self):
         self.assertIsNone(self.gate.consider(self.pred, self.now))
-        self.assertEqual(self.next(), (.05, .03))
+        self.assertEqual(self.next(), (.05, -.03))
         self.gate.status(self.ready, self.now)
         self.assertTrue(self.gate.sent)
         self.gate.status(dict(state='WAIT_OUTBOUND_IMAGE'), self.now)
-        self.assertFalse(self.gate.sent)
+        self.assertTrue(self.gate.sent)
         self.assertIsNone(self.next())
+        for state in ('OUTBOUND', 'WAIT', 'RETURN', 'WAIT_VERIFY_IMAGE'):
+            self.gate.status(dict(state=state), self.now)
+            self.assertFalse(self.gate.ready(self.now))
+        self.gate.status(dict(self.ready, state='DONE'), self.now + 60_000_000)
+        self.assertFalse(self.gate.sent)
+        for i, key in enumerate(('a', 'a', 'b', 'b')):
+            stamp = self.now + 70_000_000 + i*20_000_000
+            data = dict(self.pred, return_id=key, prediction_id=str(i),
+                        observation_stamp_ns=stamp, inbound_frames=7+i)
+            self.assertEqual(self.gate.consider(data, stamp), (.05, -.03) if i == 3 else None)
 
     def test_invalid_predictions(self):
-        for change in [dict(valid=False), dict(unit='cm'), dict(frame_id='camera'),
+        for change in [dict(direction='outbound'), dict(vy_mps=-.1), dict(vy_mps=.4),
+                       dict(samples=4), dict(return_id='another'), dict(inbound_frames=5),
+                       dict(y_m=.01), dict(valid=False), dict(unit='cm'), dict(frame_id='camera'),
                        dict(source_id='other'), dict(prediction_id='p'), dict(track_id='other'),
                        dict(x_m=.51), dict(y_m=True), dict(x_m=10**500),
                        dict(landing_stamp_ns=self.now+NS), dict(observation_stamp_ns=self.now),

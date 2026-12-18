@@ -25,12 +25,14 @@ class Bridge(Node):
             florence = str(IPv4Address(network['florence_ip']))
         defaults = dict(capture_url=f'http://{florence}:8000/capture', timeout_s=18.0,
                         bind_host=jetson, port=8100, publish_goals=True,
-                        radius_m=.5, speed_mps=.15, delay_s=1.0)
+                        radius_m=.5, speed_mps=.15, delay_s=1.0,
+                        epsilon_mps=.1, home_boundary_y_m=0., direction_frames=3)
         p = {k: self.declare_parameter(k, v).value for k, v in defaults.items()}
         self.url, self.timeout = p['capture_url'], p['timeout_s']
         if not 0 < self.timeout < 30:
             raise ValueError('timeout_s must be between 0 and 30')
-        self.gate = GoalGate(p['radius_m'], p['speed_mps'], p['delay_s'])
+        self.gate = GoalGate(p['radius_m'], p['speed_mps'], p['delay_s'],
+                             p['epsilon_mps'], p['home_boundary_y_m'], p['direction_frames'])
         self.estimates = self.create_publisher(String, '/florence2/estimate', 10)
         self.goals = (self.create_publisher(PoseStamped, '/goal_pose', 10)
                       if p['publish_goals'] else None)
@@ -51,6 +53,7 @@ class Bridge(Node):
         except (ValueError, RecursionError):
             state = {}
         self.gate.status(state, time.time_ns())
+        self.server.update(self.gate)
 
     def request(self, msg):
         try:
@@ -87,6 +90,7 @@ class Bridge(Node):
         pose.header.stamp = self.get_clock().now().to_msg()
         pose.pose.position.x, pose.pose.position.y = map(float, goal)
         pose.pose.orientation.w = 1.0
+        self.server.update(self.gate)
         self.goals.publish(pose)
 
     def close(self):

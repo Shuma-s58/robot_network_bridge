@@ -55,13 +55,20 @@ PC側の処理期限15秒より長く、missionの認識期限30秒より短く�
 
 ## 落下予測と目標発行
 
+GET /ready は待機可否 ready と移動条件 radius_m、speed_mps、delay_s を返す。
+落下推定PCは送信前にこれを照会する。ROS 2側でも採用直前に再判定する。
+旧形式の返球情報のない予測は目標に変換しない。
+
 POST /landing は landing_estimation のJSONを最大16 KiBまで受信し最新1件を保持する。
 202は受信を示す。目標採用の保証はない。必ず以下を実機条件と照合する。
 
 - /mission/state のJSONが0.5秒以内、READYまたはDONE、基準あり、pending_goalなし。
 - valid=true、frame_id=home、unit=m。観測は待機開始以降かつ過去250 ms以内。
   予測は観測後2秒以内。最初の有効なsource_idを固定する。推定PC再起動時はブリッジも再起動する。
-- 同一track_idで異なるprediction_idの2観測が150 ms以内に続き、位置差3 cm以内、
+- direction=inbound、vy_mps < −epsilon_mps（既定0.1 m/s）、inbound_frames が
+  direction_frames（既定3）以上、samples が5以上。着地点の y_m は home_boundary_y_m
+  （既定0.0 m）未満。+Yを相手側とし、これらのROSパラメータは落下推定側と合わせる。
+- 同一return_id、同一track_idで異なるprediction_idの2観測が150 ms以内に続き、位置差3 cm以内、
   着地時刻差100 ms以内。半径radius_m以内（既定・上限0.5 m）。
 - 残り時間が delay_s（既定1.0秒）＋原点からの距離 / speed_mps（既定0.15 m/s）以上。
   仮の見積もりであり到達保証はない。既定値では0.15 m超は予測期間内に到達できない。
@@ -69,7 +76,8 @@ POST /landing は landing_estimation のJSONを最大16 KiBまで受信し最新
 
 publish_goals=falseでは候補をログ表示する。撮影要求の中継は有効なので、
 実機試験前は車体駆動を切り離す。既定のpublish_goals=trueでは/goal_pose にhome絶対座標のPoseStampedを1回配信し、
-WAIT_OUTBOUND_IMAGEの確認まで再送しない。/cmd_velやタスク完了サービスを操作しない。
+配信後はミッション進行を確認してからDONEに戻るまで次の目標を送らない。
+同じreturn_idはブリッジのプロセス内で再採用しない。/cmd_velやタスク完了サービスを操作しない。
 通信断・目標の失効後も既に開始した移動は取り消せない。停止は既存の制御系で管理する。
 
 ## オフライン試験

@@ -59,9 +59,15 @@ def capture(url, req, timeout):
 
 class GoalGate:
     """Called only by the ROS executor. One goal per idle phase."""
-    def __init__(self, radius=.5, speed=.15, delay=1.0):
+    def __init__(self, radius=.5, speed=.15, delay=1.0, epsilon=.1, boundary=0., frames=3):
         if not (0 < radius <= .5 and 0 < speed <= .5 and 0 <= delay < 60):
             raise ValueError('invalid motion parameters')
+        if (not number(epsilon) or epsilon <= 0 or not number(boundary)
+                or type(frames) is not int or frames < 2):
+            raise ValueError('invalid return parameters')
+        self.epsilon, self.boundary, self.frames = epsilon, boundary, frames
+        self.consumed = set()
+        self.departed = False
         self.radius, self.speed, self.delay = radius, speed, delay
         self.state = None
         self.updated = self.idle_since = 0
@@ -72,30 +78,41 @@ class GoalGate:
 
     def status(self, data, now):
         state = data.get('state')
-        if state == 'WAIT_OUTBOUND_IMAGE':
-            self.sent = False
+        if self.sent and state in ('WAIT_OUTBOUND_IMAGE', 'OUTBOUND', 'WAIT',
+                                   'WAIT_RETURN_IMAGE', 'RETURN', 'VERIFY_SETTLE', 'WAIT_VERIFY_IMAGE'):
+            self.departed = True
         if (state not in ('READY', 'DONE') or data.get('pending_goal', True) is not None
                 or data.get('reference') is None):
             state = None
+        if state == 'DONE' and self.departed:
+            self.sent = self.departed = False
         if state != self.state or now - self.updated > NS // 2:
             self.idle_since = now
             self.previous = None
         self.state, self.updated = state, now
 
+    def ready(self, now):
+        return not self.sent and self.state is not None and 0 <= now - self.updated <= NS // 2
+
     def consider(self, data, now):
         previous, self.previous = self.previous, None
-        if self.sent or self.state is None or not 0 <= now - self.updated <= NS // 2:
+        if not self.ready(now):
             return None
         if (data.get('valid') is not True or data.get('frame_id') != 'home'
                 or data.get('unit') != 'm' or not all(identifier(data.get(k)) for k in
-                    ('track_id', 'prediction_id', 'source_id'))):
+                    ('track_id', 'prediction_id', 'source_id', 'return_id'))):
+            return None
+        if (data['return_id'] in self.consumed or data.get('direction') != 'inbound'
+                or not number(data.get('vy_mps')) or data['vy_mps'] >= -self.epsilon
+                or type(data.get('inbound_frames')) is not int or data['inbound_frames'] < self.frames
+                or type(data.get('samples')) is not int or not 5 <= data['samples'] <= data['inbound_frames']):
             return None
         stamp, landing = data.get('observation_stamp_ns'), data.get('landing_stamp_ns')
         if (type(stamp) is not int or type(landing) is not int or stamp < self.idle_since or stamp <= self.last_stamp
                 or not 0 <= now - stamp <= NS // 4 or not now < landing <= stamp + 2 * NS):
             return None
         x, y = data.get('x_m'), data.get('y_m')
-        if not number(x) or not number(y):
+        if not number(x) or not number(y) or y >= self.boundary:
             return None
         distance = math.hypot(x, y)
         if (distance > self.radius or landing - now < NS * (self.delay + distance / self.speed)
@@ -104,11 +121,14 @@ class GoalGate:
         self.source = data['source_id']
         self.last_stamp = stamp
         self.previous = data
-        if (not previous or previous['track_id'] != data['track_id']
+        if (not previous or previous['return_id'] != data['return_id']
+                or previous['inbound_frames'] >= data['inbound_frames']
+                or previous['track_id'] != data['track_id']
                 or previous['prediction_id'] == data['prediction_id']
                 or stamp - previous['observation_stamp_ns'] > 150_000_000
                 or abs(landing - previous['landing_stamp_ns']) > 100_000_000
                 or math.hypot(x - previous['x_m'], y - previous['y_m']) > .03):
             return None
+        self.consumed.add(data['return_id'])
         self.sent = True
         return x, y

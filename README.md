@@ -14,12 +14,23 @@ ROS 2ディストリビューションのsetup.bashを読み込んだシェル�
 cd ~/robot_network_bridge
 colcon build --base-paths . --packages-select robot_network_bridge --symlink-install
 source install/setup.bash
-ros2 run robot_network_bridge bridge --ros-args \
-  -p capture_url:=http://FLORENCE_PC_IP:8000/capture \
-  -p bind_host:=JETSON_LAN_IP -p port:=8100
+ros2 run robot_network_bridge bridge
 ```
 
-IPの表記は実際のIPv4アドレスに置換する。既定の受信先は127.0.0.1:8100。
+3台共通の `~/.config/robot_network.json` に実際のIPv4アドレスを設定する。
+例のアドレスは説明用。jetson_ip はJetson自身のLAN側IP、florence_ip は推論PC。
+
+```json
+{"jetson_ip": "192.0.2.10", "florence_ip": "192.0.2.20"}
+```
+
+設定がない場合は送受信とも127.0.0.1。ROS 2パラメータ capture_url、bind_host、port で上書き可能。
+**目標配信は既定で有効。** 配信を止めて確認する場合は次のコマンドで起動する。
+
+```bash
+ros2 run robot_network_bridge bridge --ros-args -p publish_goals:=false
+```
+
 HTTPは認証・暗号化なし。信頼できるLANで送信PCのみにアクセスを制限する。
 外部推論時はomni_return_simのreal_robot.launch.pyで `local_vision:=false` を指定し、
 同一トピックにローカル推論を重複配信しない。
@@ -29,7 +40,7 @@ HTTPは認証・暗号化なし。信頼できるLANで送信PCのみにアク�
 - Jetsonで `python3 ~/florence2_work/jetson_c1_server.py --camera 4` を起動。
 - 推論PCで `python florence2_pillars_server.py --c1-url http://JETSON_LAN_IP:8000/video`。
 - 落下推定PCでC1・C2を校正し、時刻を同期。ロボットが校正姿勢で静止している間に
-  `python main.py --config config.json --stationary --post http://JETSON_LAN_IP:8100/landing`。
+  `python main.py`。
   C1が移動する前に推定を停止する。ブリッジはカメラ姿勢を補償しない。
 
 ## 撮影要求
@@ -56,9 +67,8 @@ POST /landing は landing_estimation のJSONを最大16 KiBまで受信し最新
   仮の見積もりであり到達保証はない。既定値では0.15 m超は予測期間内に到達できない。
   実測した撮影・推論・通信・制御遅延を反映し、速度はmissionと合わせる。
 
-既定のpublish_goals=falseでは候補をログ表示する。**撮影要求の中継は有効**なので、
-実機試験前は車体駆動を切り離す。目標送信を有効にする場合だけ起動引数に
-`-p publish_goals:=true` を追加する。/goal_pose にhome絶対座標のPoseStampedを1回配信し、
+publish_goals=falseでは候補をログ表示する。撮影要求の中継は有効なので、
+実機試験前は車体駆動を切り離す。既定のpublish_goals=trueでは/goal_pose にhome絶対座標のPoseStampedを1回配信し、
 WAIT_OUTBOUND_IMAGEの確認まで再送しない。/cmd_velやタスク完了サービスを操作しない。
 通信断・目標の失効後も既に開始した移動は取り消せない。停止は既存の制御系で管理する。
 

@@ -1,4 +1,6 @@
 import json
+from ipaddress import IPv4Address
+from pathlib import Path
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,8 +17,14 @@ from .landing import LandingServer
 class Bridge(Node):
     def __init__(self):
         super().__init__('robot_network_bridge')
-        defaults = dict(capture_url='http://127.0.0.1:8000/capture', timeout_s=18.0,
-                        bind_host='127.0.0.1', port=8100, publish_goals=False,
+        path = Path.home() / '.config' / 'robot_network.json'
+        jetson = florence = '127.0.0.1'
+        if path.exists():
+            network = parse(path.read_text())
+            jetson = str(IPv4Address(network['jetson_ip']))
+            florence = str(IPv4Address(network['florence_ip']))
+        defaults = dict(capture_url=f'http://{florence}:8000/capture', timeout_s=18.0,
+                        bind_host=jetson, port=8100, publish_goals=True,
                         radius_m=.5, speed_mps=.15, delay_s=1.0)
         p = {k: self.declare_parameter(k, v).value for k, v in defaults.items()}
         self.url, self.timeout = p['capture_url'], p['timeout_s']
